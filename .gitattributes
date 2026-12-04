@@ -1,0 +1,35 @@
+# 默认按文本处理，检出为 LF；Windows 脚本与 NSIS 脚本保持 CRLF。
+* text=auto eol=lf
+
+*.ps1   text eol=crlf
+*.nsi   text eol=crlf
+*.nsh   text eol=crlf
+*.bat   text eol=crlf
+*.cmd   text eol=crlf
+*.vbs   text eol=crlf
+
+# 二进制资源：不做换行转换与文本 diff
+*.png   binary
+*.jpg   binary
+*.jpeg  binary
+*.gif   binary
+*.webp  binary
+*.ico   binary
+*.icns  binary
+*.ttf   binary
+*.woff  binary
+*.woff2 binary
+*.pdf   binary
+*.zip   binary
+*.gz    binary
+*.wasm  binary
+*.exe   binary
+*.dll   binary
+*.lib   binary
+*.a     binary
+*.node  binary
+*.mp4   binary
+
+# 语言统计：让 GitHub 不要把生成物当成源码
+package-lock.json linguist-generated=true
+Cargo.lock        linguist-generated=true

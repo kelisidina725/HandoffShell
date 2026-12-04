@@ -1,0 +1,503 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { flushSync, mount, tick, unmount } from "svelte";
+import AppShell from "./AppShell.svelte";
+import * as app from "../stores/app.svelte.ts";
+import * as layout from "../stores/layout.svelte.ts";
+import * as runtime from "../stores/runtime.svelte.ts";
+import { isMac } from "../stores/keymap.svelte.ts";
+import { setLocale, t } from "../i18n/index.svelte.ts";
+import { installInputTracking } from "../input.ts";
+import { toasts, dismiss } from "../stores/toast.svelte.ts";
+
+const mocks = vi.hoisted(() => {
+  const disposable = () => ({ dispose() {} });
+  class Terminal {
+    static instances: Terminal[] = [];
+    cols = 80;
+    rows = 24;
+    unicode = { activeVersion: "" };
+    modes = { bracketedPasteMode: false };
+    parser = { registerOscHandler: disposable, registerEscHandler: disposable };
+    buffer = {
+      active: { type: "normal", baseY: 0, viewportY: 0, cursorX: 0, cursorY: 0, getLine: () => undefined },
+      normal: { cursorX: 0, cursorY: 0 },
+      onBufferChange: disposable,
+    };
+    output!: HTMLPreElement;
+    disposed = false;
+    private dataListeners = new Set<(data: string) => void>();
+    private titleListeners = new Set<(title: string) => void>();
+    constructor(public options: Record<string, unknown>) { Terminal.instances.push(this); }
+    open(host: HTMLElement) { this.output = document.createElement("pre"); host.append(this.output); }
+    write(data: string | Uint8Array, callback?: () => void) {
+      this.output.textContent += typeof data === "string" ? data : new TextDecoder().decode(data);
+      callback?.();
+    }
+    onData(listener: (data: string) => void) {
+      this.dataListeners.add(listener);
+      return { dispose: () => this.dataListeners.delete(listener) };
+    }
+    input(data: string) { for (const listener of [...this.dataListeners]) listener(data); }
+    onTitleChange(listener: (title: string) => void) {
+      this.titleListeners.add(listener);
+      return { dispose: () => this.titleListeners.delete(listener) };
+    }
+    setTitle(title: string) { for (const listener of this.titleListeners) listener(title); }
+    onResize = disposable;
+    onWriteParsed = disposable;
+    onScroll = disposable;
+    onRender = disposable;
+    onCursorMove = disposable;
+    onLineFeed = disposable;
+    registerMarker() { return undefined; }
+    loadAddon() {}
+    attachCustomKeyEventHandler() {}
+    getSelection() { return ""; }
+    getSelectionPosition() { return undefined; }
+    focus() {}
+    dispose() { this.disposed = true; this.dataListeners.clear(); this.titleListeners.clear(); }
+  }
+  class Addon {
+    fit() {}
+    proposeDimensions() { return { cols: 80, rows: 24 }; }
+    dispose() {}
+  }
+  return { Terminal, Addon, invoke: vi.fn(), listen: vi.fn() };
+});
+
+vi.mock("@tauri-apps/api/core", () => ({ invoke: mocks.invoke }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: mocks.listen }));
+vi.mock("@xterm/xterm", () => ({ Terminal: mocks.Terminal }));
+vi.mock("@xterm/addon-fit", () => ({ FitAddon: mocks.Addon }));
+vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: mocks.Addon }));
+vi.mock("@xterm/addon-search", () => ({ SearchAddon: mocks.Addon }));
+vi.mock("@xterm/addon-unicode11", () => ({ Unicode11Addon: mocks.Addon }));
+vi.mock("@xterm/addon-image", () => ({ ImageAddon: mocks.Addon }));
+
+const rootId = "ssh:failure-root";
+let component: ReturnType<typeof mount> | undefined;
+let target: HTMLDivElement;
+let stopViewport: (() => void) | undefined;
+let stopInputTracking: (() => void) | undefined;
+let rejectConnection: ((error: Error) => void) | undefined;
+let firstPaneAttempt: string | undefined;
+
+async function settle() {
+  flushSync();
+  await tick();
+  flushSync();
+}
+
+beforeEach(async () => {
+  stopInputTracking = installInputTracking();
+  mocks.Terminal.instances = [];
+  rejectConnection = undefined;
+  firstPaneAttempt = undefined;
+  mocks.listen.mockReset().mockResolvedValue(() => {});
+  mocks.invoke.mockReset().mockImplementation(async (command: string, args?: Record<string, unknown>) => {
+    if (command === "get_runtime_capabilities") return {
+      ...runtime.capabilities(),
+      terminalPolicy: { imageStorageLimitMb: 128, imagePixelLimit: 16_000_000,
+        outputBacklogLimitBytes: 8_000_000, gpuRenderDefault: false },
+    };
+    if (command === "list_profiles") return [{
+      id: "profile:unavailable", name: "Unavailable server", host: "unavailable.example", port: 22,
+      credential_id: "credential", group_id: null,
+    }];
+    if (command === "get_profile") return { group_id: null };
+    if (command.startsWith("list_")) return [];
+    if (command === "get_setting") return args?.key === "command_block_bar" ? "false" : null;
+    if (command === "ssh_connect") {
+      if (args?.logSessionId !== rootId && !firstPaneAttempt) {
+        firstPaneAttempt = args?.sessionId as string;
+        return new Promise((_resolve, reject) => { rejectConnection = reject; });
+      }
+      return args?.sessionId;
+    }
+    return null;
+  });
+  setLocale("en");
+  app.closeSettings();
+  app.closeDownloads();
+  app.closeSnippetPicker();
+  window.innerWidth = 1200;
+  stopViewport = layout.observeViewport();
+  await runtime.load();
+  app.addTab({ id: rootId, type: "ssh", label: "Existing session", meta: { profileId: "profile:existing" } });
+  target = document.createElement("div");
+  document.body.append(target);
+  component = mount(AppShell, { target });
+  await vi.waitFor(() => expect(app.sessionIdForTab(rootId)).toBeTruthy());
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  if (component) await unmount(component);
+  component = undefined;
+  stopViewport?.();
+  stopViewport = undefined;
+  stopInputTracking?.();
+  stopInputTracking = undefined;
+  window.getSelection()?.removeAllRanges();
+  for (const tab of app.workspaceTabs()) app.closeTab(tab.id);
+  await settle();
+  document.body.innerHTML = "";
+  for (const item of toasts()) dismiss(item.id);
+});
+
+it("opens native AWS without a local PTY and routes input, output, errors, and close by session", async () => {
+  const previous = mocks.invoke.getMockImplementation()!;
+  mocks.invoke.mockImplementation(async (command, args) => command === "aws_ssm_open" ? args.sessionId : previous(command, args));
+  const nativeId = "aws_native:session";
+  const spec = { type: "aws_native", source_id: "native-source", region: "us-east-1", instance_id: "i-0123456789abcdef0", account_id: "123456789012" };
+  app.addTab({ id: nativeId, type: "aws_native", label: "Native EC2", meta: { connectorSpec: JSON.stringify(spec) } });
+  await vi.waitFor(() => expect(app.terminalConnectionStatus(nativeId)).toBe("connected"));
+  const sessionId = app.sessionIdForTab(nativeId)!;
+  expect(mocks.invoke).toHaveBeenCalledWith("aws_ssm_open", {
+    sourceId: spec.source_id, region: spec.region, instanceId: spec.instance_id,
+    accountId: spec.account_id, cols: 80, rows: 24, sessionId,
+  });
+  expect(mocks.invoke.mock.calls.some(([command]) => command.startsWith("pty_"))).toBe(false);
+  const terminal = mocks.Terminal.instances.find(instance => instance.output.closest(".pane")?.getAttribute("data-tab-id") === nativeId)
+    ?? mocks.Terminal.instances[mocks.Terminal.instances.length - 1]!;
+  terminal.input("pwd\r");
+  expect(mocks.invoke).toHaveBeenCalledWith("aws_ssm_write", { sessionId, data: Array.from(new TextEncoder().encode("pwd\r")) });
+  const receive = (name: string, payload?: unknown) => mocks.listen.mock.calls.find(([event]) => event === `${name}:${sessionId}`)![1]({ payload });
+  receive("ssm:data", btoa("/home/ssm-user\r\n"));
+  await vi.waitFor(() => expect(terminal.output.textContent).toContain("/home/ssm-user"));
+  receive("ssm:error", '__rssh_err__|{"code":"aws_ssm_connect_failed","params":{}}');
+  expect(toasts().some(item => item.message.startsWith("Could not connect to the SSM session"))).toBe(true);
+  receive("ssm:close");
+  await vi.waitFor(() => expect(app.terminalConnectionStatus(nativeId)).toBe("disconnected"));
+  expect(mocks.invoke).toHaveBeenCalledWith("aws_ssm_close", { sessionId });
+  expect(mocks.invoke.mock.calls.some(([command]) => command.startsWith("pty_"))).toBe(false);
+});
+
+describe("native terminal selection handle context menus", () => {
+  it("reads the clipboard on a native paste request and preserves bracketed paste", async () => {
+    vi.spyOn(runtime, "capabilities").mockReturnValue({ ...runtime.capabilities(), nativeClipboard: true });
+    const previous = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command, args) => command === "clipboard_read" ? "echo '你好'\nnext" : previous(command, args));
+    const terminal = mocks.Terminal.instances[0];
+    terminal.modes.bracketedPasteMode = true;
+    const host = terminal.output.closest<HTMLElement>(".xterm-host")!;
+    const sessionId = app.sessionIdForTab(rootId)!;
+    mocks.invoke.mockClear();
+    host.dispatchEvent(new CustomEvent(`terminal:paste:${sessionId}`, { detail: { readClipboard: true } }));
+    await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("ssh_write", {
+      sessionId, data: Array.from(new TextEncoder().encode("\x1b[200~echo '你好'\rnext\x1b[201~")),
+    }));
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "clipboard_read")).toHaveLength(1);
+    expect(mocks.invoke.mock.calls.filter(([command]) => command === "ssh_write")).toHaveLength(1);
+  });
+
+  it.each(["workspace", "settings", "disconnect", "close"])("discards clipboard text when %s changes while permission is pending", async (change) => {
+    vi.spyOn(runtime, "capabilities").mockReturnValue({ ...runtime.capabilities(), nativeClipboard: true });
+    const previous = mocks.invoke.getMockImplementation()!;
+    let finishRead!: (text: string) => void;
+    mocks.invoke.mockImplementation((command, args) => command === "clipboard_read"
+      ? new Promise<string>(resolve => { finishRead = resolve; }) : previous(command, args));
+    const host = mocks.Terminal.instances[0].output.closest<HTMLElement>(".xterm-host")!;
+    const sessionId = app.sessionIdForTab(rootId)!;
+    mocks.invoke.mockClear();
+    host.dispatchEvent(new CustomEvent(`terminal:paste:${sessionId}`, { detail: { readClipboard: true } }));
+    expect(mocks.invoke).toHaveBeenCalledWith("clipboard_read");
+    if (change === "workspace") app.setActiveWorkspace("home");
+    if (change === "settings") app.openSettings();
+    if (change === "disconnect") mocks.listen.mock.calls.find(([name]) => name === `ssh:close:${sessionId}`)![1]({ payload: null });
+    if (change === "close") app.closeTab(rootId);
+    await settle();
+    finishRead("must not send");
+    await settle();
+    expect(mocks.invoke.mock.calls.some(([command]) => command === "ssh_write")).toBe(false);
+  });
+
+  it("reports a denied native clipboard request without writing terminal input", async () => {
+    vi.spyOn(runtime, "capabilities").mockReturnValue({ ...runtime.capabilities(), nativeClipboard: true });
+    const previous = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "clipboard_read") throw new Error("Clipboard access denied");
+      return previous(command, args);
+    });
+    const host = mocks.Terminal.instances[0].output.closest<HTMLElement>(".xterm-host")!;
+    const sessionId = app.sessionIdForTab(rootId)!;
+    mocks.invoke.mockClear();
+    host.dispatchEvent(new CustomEvent(`terminal:paste:${sessionId}`, { detail: { readClipboard: true } }));
+    await vi.waitFor(() => expect(toasts().some(item => item.message.includes("Clipboard access denied"))).toBe(true));
+    expect(mocks.invoke.mock.calls.some(([command]) => command === "ssh_write")).toBe(false);
+  });
+
+  it.each([false, true])("routes native paste to the selected session with bracketed paste=%s", async (bracketed) => {
+    const terminal = mocks.Terminal.instances[0];
+    terminal.modes.bracketedPasteMode = bracketed;
+    const host = terminal.output.closest<HTMLElement>(".xterm-host")!;
+    const sessionId = app.sessionIdForTab(rootId)!;
+    expect(host.dataset.terminalSession).toBe(sessionId);
+    const before = terminal.output.textContent;
+    mocks.invoke.mockClear();
+    host.dispatchEvent(new CustomEvent(`terminal:paste:${sessionId}`, {
+      detail: { text: "echo '你好'\r\nprintf done" },
+    }));
+    const text = "echo '你好'\rprintf done";
+    expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith("ssh_write", {
+      sessionId,
+      data: Array.from(new TextEncoder().encode(bracketed ? `\x1b[200~${text}\x1b[201~` : text)),
+    });
+    expect(terminal.output.textContent).toBe(before);
+  });
+
+  it("pastes into a visible split without requiring a preceding activation click", async () => {
+    const host = mocks.Terminal.instances[0].output.closest<HTMLElement>(".xterm-host")!;
+    const sessionId = app.sessionIdForTab(rootId)!;
+    app.addPane(rootId, "right", { id: "home:paste-split", type: "home", label: "Home", meta: {} });
+    await settle();
+    expect(app.activePaneId()).not.toBe(rootId);
+    mocks.invoke.mockClear();
+    host.dispatchEvent(new CustomEvent(`terminal:paste:${sessionId}`, { detail: { text: "selected split" } }));
+    expect(mocks.invoke).toHaveBeenCalledExactlyOnceWith("ssh_write", {
+      sessionId, data: Array.from(new TextEncoder().encode("selected split")),
+    });
+  });
+
+  it("rejects stale-session, hidden-workspace, and disconnected native paste", async () => {
+    const host = mocks.Terminal.instances[0].output.closest<HTMLElement>(".xterm-host")!;
+    const sessionId = app.sessionIdForTab(rootId)!;
+    mocks.invoke.mockClear();
+    host.dispatchEvent(new CustomEvent("terminal:paste:old-session", { detail: { text: "old" } }));
+    app.setActiveWorkspace("home");
+    host.dispatchEvent(new CustomEvent(`terminal:paste:${sessionId}`, { detail: { text: "other workspace" } }));
+    app.setActiveWorkspace(rootId);
+    app.openSettings();
+    host.dispatchEvent(new CustomEvent(`terminal:paste:${sessionId}`, { detail: { text: "hidden" } }));
+    expect(mocks.invoke.mock.calls.some(([command]) => command === "ssh_write")).toBe(false);
+    app.closeSettings();
+    const close = mocks.listen.mock.calls.find(([name]) => name === `ssh:close:${sessionId}`)!;
+    close[1]({ payload: null });
+    host.dispatchEvent(new CustomEvent(`terminal:paste:${sessionId}`, { detail: { text: "closed" } }));
+    await settle();
+    expect(host.dataset.terminalSession).toBeUndefined();
+    expect(mocks.invoke.mock.calls.some(([command]) => command === "ssh_write")).toBe(false);
+  });
+
+  it("shows native clipboard failures without writing terminal input", () => {
+    const host = mocks.Terminal.instances[0].output.closest<HTMLElement>(".xterm-host")!;
+    const sessionId = app.sessionIdForTab(rootId)!;
+    mocks.invoke.mockClear();
+    host.dispatchEvent(new CustomEvent(`terminal:paste:${sessionId}`, { detail: { error: "Access denied" } }));
+    expect(toasts().some(item => item.message === t("error.window_clipboard_failed", { op: "read", err: "Access denied" }))).toBe(true);
+    expect(mocks.invoke).not.toHaveBeenCalled();
+  });
+
+  it("captures the opening selection, switches the destination, and returns focus to the terminal", async () => {
+    const backend = mocks.invoke.getMockImplementation()!;
+    const reports = [
+      { id: "current", title: "Gateway investigation", createdAt: 10, isCurrent: true },
+      { id: "other", title: "Response timing", createdAt: 5, isCurrent: false },
+    ];
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "list_incident_reports") return reports;
+      if (command === "capture_incident_excerpt") {
+        return reports.map(r => ({ ...r, isCurrent: r.id === args.target.existing }));
+      }
+      return backend(command, args);
+    });
+    const terminal = mocks.Terminal.instances[0];
+    const text = "  request\n response  ";
+    vi.spyOn(terminal, "getSelection").mockReturnValue(text);
+    const focus = vi.spyOn(terminal, "focus");
+    await app.setRightClickAction("menu");
+    terminal.output.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }));
+    const find = (label: string) => [...target.querySelectorAll<HTMLButtonElement>(".ctx-item")]
+      .find(btn => btn.querySelector(".ctx-label")?.textContent === label);
+    const current = t("report.add", { name: reports[0].title });
+    await vi.waitFor(() => expect(find(current)?.disabled).toBe(false));
+    const parent = find(current)!.parentElement!;
+    expect(parent.previousElementSibling).toBe(find(t("tab.context.add_to_snippets")));
+    expect(parent.querySelector(".ctx-submenu")?.lastElementChild).toBe(find(t("report.create")));
+    find("Response timing")!.click();
+    await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("capture_incident_excerpt", expect.objectContaining({
+      target: { existing: "other" },
+      excerpt: { sessionId: app.sessionIdForTab(rootId), sessionName: "Existing session", text },
+    })));
+    expect(focus).toHaveBeenCalled();
+    expect(target.querySelector(".ctx-menu")).toBeNull();
+    expect(toasts().some(item => item.message === t("report.added", { name: "Response timing", preview: "request response" }))).toBe(true);
+  });
+
+  it("opens snippets for the right-clicked terminal after a workspace shortcut", async () => {
+    const other = "ssh:other-workspace";
+    const invoke = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (command, args) => {
+      if (command === "load_snippets") return [{ name: "Location", command: "pwd" }];
+      if (command === "ssh_connect" && args.logSessionId === other) return args.sessionId;
+      return invoke(command, args);
+    });
+    app.addTab({ id: other, type: "ssh", label: "Other", meta: { profileId: "profile:other" } });
+    await vi.waitFor(() => expect(app.terminalConnectionStatus(other)).toBe("connected"));
+    app.setActiveWorkspace(rootId);
+    await app.setRightClickAction("menu");
+    const pane = mocks.Terminal.instances[0].output.closest<HTMLElement>(".pane")!;
+    pane.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }));
+    await settle();
+
+    const digit = app.workspaceTabs().findIndex(tab => tab.id === other) + 1;
+    window.dispatchEvent(new KeyboardEvent("keydown", {
+      code: "Digit" + digit, metaKey: isMac, altKey: !isMac, cancelable: true,
+    }));
+    await settle();
+    expect(app.activeWorkspaceId()).toBe(other);
+    const snippets = [...target.querySelectorAll<HTMLButtonElement>(".ctx-item")]
+      .find(button => button.querySelector(".ctx-label")?.textContent === t("tab.context.snippets"))!;
+    snippets.click();
+    await vi.waitFor(() => expect(target.querySelector(".picker-item")).not.toBeNull());
+    expect(app.snippetPickerTargetId()).toBe(rootId);
+    target.querySelector<HTMLButtonElement>(".picker-item")!.click();
+    await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("ssh_write", {
+      sessionId: app.sessionIdForTab(rootId), data: Array.from(new TextEncoder().encode("pwd")),
+    }));
+    expect(app.activeWorkspaceId()).toBe(rootId);
+  });
+
+  it("quick-adds selected text as a plain snippet without opening the parameter editor", async () => {
+    const command = "echo view😀 \"${HOME}\" '{{.Names}}'";
+    vi.spyOn(mocks.Terminal.instances[0], "getSelection").mockReturnValue(command);
+    await app.setRightClickAction("menu");
+    const pane = target.querySelector<HTMLElement>(".terminal-split-layout > .pane")!;
+    pane.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }));
+    await settle();
+    const add = [...target.querySelectorAll<HTMLButtonElement>(".ctx-item")]
+      .find(button => button.textContent?.includes(t("tab.context.add_to_snippets")))!;
+    add.click();
+    await vi.waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith("update_snippet", {
+      snippet: { name: "echo view😀", command },
+    }));
+    expect(app.settingsActive()).toBe(false);
+    expect(app.snippetPickerOpen()).toBe(false);
+  });
+
+  it.each(["terminal output", "pane"])("keeps handle drags on %s native, then accepts mouse and keyboard menus", async (area) => {
+    await app.setRightClickAction("menu");
+    const output = mocks.Terminal.instances[0].output;
+    const pane = output.closest<HTMLElement>(".pane")!;
+    const menuTarget = area === "terminal output" ? output : pane;
+    output.textContent = "selected terminal output";
+
+    output.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch" }));
+    output.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, pointerType: "touch" }));
+    const selection = window.getSelection()!;
+    const range = document.createRange();
+    range.setStart(output.firstChild!, 0);
+    range.setEnd(output.firstChild!, 8);
+    selection.addRange(range);
+    expect(selection.toString()).toBe("selected");
+    const initialMenu = new PointerEvent("contextmenu", {
+      bubbles: true, cancelable: true, pointerType: "touch", button: 2,
+    });
+    output.dispatchEvent(initialMenu);
+    await settle();
+    expect(initialMenu.defaultPrevented).toBe(false);
+    expect(target.querySelector(".ctx-menu")).toBeNull();
+
+    // Android's native handles extend the DOM selection without a pointerdown
+    // in the page. Older WebViews then dispatch a mouse-tagged contextmenu.
+    for (const [index, sourceCapabilities] of [undefined, null, { firesTouchEvents: false }].entries()) {
+      range.setEnd(output.firstChild!, 10 + index * 5);
+      const selectedText = selection.toString();
+      expect(selectedText).toBe(output.textContent.slice(0, 10 + index * 5));
+      const event = new PointerEvent("contextmenu", {
+        bubbles: true, cancelable: true, pointerType: "mouse", button: 2,
+      });
+      if (sourceCapabilities !== undefined) {
+        Object.defineProperty(event, "sourceCapabilities", { value: sourceCapabilities });
+      }
+      menuTarget.dispatchEvent(event);
+      await settle();
+      expect(target.querySelector(".ctx-menu")).toBeNull();
+      expect(event.defaultPrevented).toBe(false);
+      expect(selection.toString()).toBe(selectedText);
+    }
+
+    // A real mouse supplies its own pointerdown and must regain the pane menu.
+    menuTarget.dispatchEvent(new PointerEvent("pointerdown", {
+      bubbles: true, pointerType: "mouse", button: 2,
+    }));
+    const mouseMenu = new PointerEvent("contextmenu", {
+      bubbles: true, cancelable: true, pointerType: "mouse", button: 2,
+    });
+    menuTarget.dispatchEvent(mouseMenu);
+    await settle();
+    expect(target.querySelector(".ctx-menu")).not.toBeNull();
+    expect(mouseMenu.defaultPrevented).toBe(true);
+    target.querySelector<HTMLElement>(".ctx-backdrop")!.click();
+    await settle();
+
+    // The keyboard context-menu key also supersedes the previous touch source.
+    output.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, pointerType: "touch" }));
+    menuTarget.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "ContextMenu" }));
+    const keyboardMenu = new MouseEvent("contextmenu", { bubbles: true, cancelable: true });
+    menuTarget.dispatchEvent(keyboardMenu);
+    await settle();
+    expect(target.querySelector(".ctx-menu")).not.toBeNull();
+    expect(keyboardMenu.defaultPrevented).toBe(true);
+  });
+});
+
+describe("failed split connections", () => {
+  it.each(["Home selection", "cloned session"])("keeps the pane and retries after a failed %s", async (entry) => {
+    await app.setSplitOpensHome(entry === "Home selection");
+    const rootSession = app.sessionIdForTab(rootId);
+    const rootTerminal = mocks.Terminal.instances[0];
+    const rootPane = target.querySelector<HTMLElement>(".terminal-split-layout > .pane")!;
+    rootPane.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 }));
+    await settle();
+    const splitButton = [...target.querySelectorAll<HTMLButtonElement>(".ctx-item")]
+      .find((button) => button.querySelector(".ctx-label")?.textContent === t("tab.context.split"))!;
+    expect(splitButton).toBeTruthy();
+    splitButton.click();
+    await settle();
+
+    if (entry === "Home selection") {
+      await vi.waitFor(() => expect(target.querySelector(".terminal-split-layout .card-btn")).not.toBeNull());
+      target.querySelector<HTMLButtonElement>(".terminal-split-layout .card-btn")!.click();
+    }
+    await vi.waitFor(() => expect(rejectConnection).toBeTypeOf("function"));
+    const paneId = app.paneIdsForWorkspace(rootId).find((id) => id !== rootId)!;
+    app.resizeLayoutPath(rootId, [], 0.37);
+    await settle();
+    const splitLayout = JSON.stringify(app.layoutForWorkspace(rootId));
+    const failedTerminal = mocks.Terminal.instances[1];
+    const failedPane = failedTerminal.output.closest(".pane");
+
+    rejectConnection!(new Error("Connection refused by test server"));
+    await vi.waitFor(() => expect(failedTerminal.output.textContent).toContain("Connection refused by test server"));
+    await settle();
+
+    expect(app.tabs().some((tab) => tab.id === paneId)).toBe(true);
+    expect(app.terminalConnectionStatus(paneId)).toBe("disconnected");
+    expect(app.activePaneId()).toBe(paneId);
+    expect(JSON.stringify(app.layoutForWorkspace(rootId))).toBe(splitLayout);
+    expect(app.paneIdsForWorkspace(rootId)).toEqual([rootId, paneId]);
+    expect(failedTerminal.output.isConnected).toBe(true);
+    expect(failedPane?.textContent).toContain("Connection refused by test server");
+    expect(failedPane?.textContent).toContain("Press any key to reconnect");
+    expect(app.sessionIdForTab(rootId)).toBe(rootSession);
+    expect(rootTerminal.disposed).toBe(false);
+    expect(rootTerminal.output.closest(".pane")).toBe(rootPane);
+
+    // Exercise TerminalPane's existing onData retry, with the real session
+    // attempt/lifecycle helpers and application stores still in the path.
+    failedTerminal.input("x");
+    await vi.waitFor(() => expect(app.terminalConnectionStatus(paneId)).toBe("connected"));
+    expect(app.sessionIdForTab(paneId)).toBeTruthy();
+    expect(app.sessionIdForTab(paneId)).not.toBe(firstPaneAttempt);
+    failedTerminal.setTitle("Recovered remote shell");
+    expect(app.terminalTitle(paneId)).toBe("Recovered remote shell");
+    expect(JSON.stringify(app.layoutForWorkspace(rootId))).toBe(splitLayout);
+    expect(failedTerminal.output.closest(".pane")).toBe(failedPane);
+    expect(app.sessionIdForTab(rootId)).toBe(rootSession);
+    expect(mocks.invoke.mock.calls.filter(([command, args]) =>
+      command === "ssh_connect" && args.logSessionId === rootId)).toHaveLength(1);
+    expect(mocks.invoke.mock.calls.some(([command, args]) =>
+      command === "ssh_disconnect" && args.sessionId === rootSession)).toBe(false);
+  });
+});

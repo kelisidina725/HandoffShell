@@ -1,0 +1,51 @@
+# ── Rust / 前端构建产物 ────────────────────────────────────────────────
+/target/
+/app/bin/
+/app/gen/
+node_modules/
+/dist/
+.vite/
+
+# ── 打包产物：二进制不入库，脚本入库 ──────────────────────────────────
+# 理由：payload 里的 exe 合计 109 MB，托管平台对单文件与仓库体积都有硬限制，
+# 而它们完全可由 build.ps1 重建；仓库只保留能复现它们的脚本与文本。
+/rssh-mcp-installer/payload/**/*.exe
+/rssh-mcp-installer/payload/**/*.dll
+/rssh-mcp-installer/*.exe
+/rssh-mcp-installer/*.log
+/rssh-mcp-installer/test-install/
+/rssh-mcp-installer/verify*/
+# 安装验证留下的临时安装目录（内含整套二进制）
+/rssh-mcp-installer/time-test/
+/rssh-mcp-installer/e2e-*/
+/rssh-mcp-dist/
+
+# ── 本地环境 ──────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+*.iml
+*.ipr
+*.iws
+*.swp
+*.swo
+idea-plugin/build/
+idea-plugin/.gradle/
+idea-plugin/.intellijPlatform
+idea-plugin/.kotlin
+
+# ── AI 助手产物：不随仓库分发 ────────────────────────────────────────
+# 本仓库只收录可运行的源码与给人看的文档；面向 AI 编码工具的规则、提示词、
+# 会话缓存一律不提交（应用自身的 AI 排障功能属于产品源码，照常入库）。
+AGENTS.md
+CLAUDE.md
+.claude/
+.codex/
+.cursor/
+.cursorrules
+.trae/
+.opencode/
+*.prompt.md
+*.aider*

@@ -1,0 +1,66 @@
+HandoffShell — 来源、改动与第三方组件说明
+=========================================
+
+一、代码来源
+------------
+
+1. 代码基线：rssh
+   仓库：https://github.com/rssh-org/rssh
+   许可证：MIT，Copyright (c) 2026 释慧利
+   本仓库为该项目在提交 73edabb 处的分支，未保留上游提交历史，从首次提交重建。
+   上游 MIT 许可文本随仓库保留于 LICENSE；该文件中的版权声明不得删除。
+
+2. 交互参考：Marcel_ssh
+   仓库：https://github.com/q541810/Marcel_ssh
+   许可证：GNU GPL v3，Copyright (C) 2025 q541810
+
+   说明（重要）：
+   - 该项目仅作为**交互形态**参考：终端底部功能区的组织方式、远端监听端口列表的呈现方式、
+     进程与网络面板的信息密度。
+   - 本仓库**未包含其任何源代码**，也未复制其文件。Marcel_ssh 使用 React + TypeScript，
+     本仓库前端为 Svelte 5；相关界面（BottomQuickCommands / BottomForwards / BottomFiles /
+     BottomProcesses / BottomNetwork）、固定 stdio MCP 桥接、托盘与安装脚本均为本仓库重写实现。
+   - 因此本仓库整体按 MIT 发布。**若今后引入 Marcel_ssh 或任何其他 GPL 代码，整个仓库必须
+     改为 GPL-3.0（或与之兼容的许可）发布，并补齐完整 GPL 文本与相应声明。**
+
+3. 本项目与上述两个项目的维护者均无隶属或背书关系，名称、商标归各自所有者。
+
+二、相对上游的改动
+------------------
+
+- 新增：终端底部功能区（快捷指令 / 端口转发 / 文件 / 进程 / 网络），按标签页独立展开，
+  高度可拖拽并记忆；文件面板内联 SFTP；端口转发支持手动输入与远端监听端口列表。
+- 新增：进程面板的强制终止（POSIX SIGKILL / Windows taskkill）、二次确认与可选定时静默刷新。
+- 新增：固定 stdio MCP 入口 `cli/src/bin/rssh-mcp.rs` 与 `cli/src/mcp_bridge.rs`，
+  以及 MCP 设置页的可用配置片段。
+- 新增：关闭窗口可选择驻留通知区域（托盘按需创建），设置中可固定该行为。
+- 新增：窗口几何跨启动记忆与按显示器实时计算的默认尺寸。
+- 新增：NSIS 安装包（扫描已安装、覆盖升级、自定义目录与组件、PATH 可选）。
+- 修复：`cli_status` / `cli_install` 由同步命令改为异步，避免阻塞主线程造成整窗卡顿。
+- 修改的文件清单可用 `git show --stat <首次提交>` 查看。
+
+三、主要第三方组件
+------------------
+
+以下为运行时与构建期的主要依赖，各自许可证以对应仓库为准（此列表非穷尽，
+发布二进制前建议用 `cargo metadata` 与 `npm ls` 生成完整 SBOM）：
+
+- Tauri 2 — MIT 或 Apache-2.0
+- Svelte 5 / Vite / Vitest — MIT
+- xterm.js（@xterm/xterm 及 addon-fit / image / search / unicode11 / web-links / webgl）— MIT
+- CodeMirror（含 @codemirror/legacy-modes、theme-one-dark）— MIT
+- @zag-js（color-picker / svelte）— MIT
+- marked、dompurify — MIT / Apache-2.0（dompurify 为 Apache-2.0 或 MPL-2.0 双许可）
+- russh — Apache-2.0
+- tokio、axum、serde、rusqlite — MIT（serde 为 MIT 或 Apache-2.0）
+- rmcp（MCP Rust SDK）— 见其仓库许可
+- aws-lc-rs — Apache-2.0 / ISC
+- NSIS — zlib/libpng（仅打包工具，不随产物分发源码）
+
+安装包内分发的 DLL 说明：`liblzma-5.dll`（XZ Utils，公有领域/0BSD 系）与
+`WebView2Loader.dll`（Microsoft WebView2 SDK，随 Windows 运行时使用）。
+
+四、联系方式
+------------
+
+问题与漏洞请通过仓库 Issues 反馈；安全问题请按 SECURITY.md 的渠道提交。

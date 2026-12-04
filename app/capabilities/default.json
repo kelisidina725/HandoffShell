@@ -1,0 +1,17 @@
+{
+  "identifier": "default",
+  "description": "Core capabilities for RSSH (all platforms incl. OHOS)",
+  "windows": ["main", "rssh-*"],
+  "permissions": [
+    "core:default",
+    "core:window:allow-set-title",
+    "core:window:allow-set-decorations",
+    "core:window:allow-set-always-on-top",
+    "core:window:allow-set-size",
+    "core:window:allow-set-position",
+    "core:window:allow-center",
+    "core:window:allow-show",
+    "core:window:allow-current-monitor",
+    "core:window:allow-available-monitors"
+  ]
+}

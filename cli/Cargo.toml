@@ -1,0 +1,29 @@
+[package]
+name = "rssh-cli"
+version = "0.0.1"
+edition = "2021"
+
+[dependencies]
+rssh-core = { workspace = true }
+clap = { version = "4", features = ["derive"] }
+clap_complete = { version = "4", features = ["unstable-dynamic"] }
+log = { workspace = true }
+rpassword = "7"
+rusqlite = { workspace = true, features = ["bundled"] }
+serde_json = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+url = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["rt", "net", "time", "io-util", "macros", "sync"] }
+uuid = { workspace = true, features = ["v4"] }
+rmcp = { version = "3.8", default-features = false, features = [
+  "server",
+  "client",
+  "transport-io",
+  "transport-streamable-http-client",
+  "transport-streamable-http-client-reqwest",
+] }
+
+[[bin]]
+name = "rssh-mcp"
+path = "src/bin/rssh-mcp.rs"
