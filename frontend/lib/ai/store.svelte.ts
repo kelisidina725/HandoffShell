@@ -20,6 +20,7 @@ import {
 } from "./timeline.ts";
 import { sessionCommandKey, type SessionInstanceRef } from "./session-identity.ts";
 import { commandApprovals, isAutoApprovalAllowed } from "./command-approval.ts";
+import { notifyApproval } from "../attention.ts";
 export type { SessionInstanceRef } from "./session-identity.ts";
 import type {
   AiSessionInfo,
@@ -356,6 +357,17 @@ export function chatItems(tab_id: string): ChatItem[] {
 }
 export function pendingCommand(tab_id: string): CommandProposed | null {
   return _pendingByTab[tab_id] ?? null;
+}
+
+/** 待人工处理的工具卡片数（已批准 / 已拒绝的不算）。供侧边栏角标用。 */
+export function pendingApprovalCount(tab_id: string): number {
+  let count = 0;
+  for (const item of _chatByTab[tab_id] ?? []) {
+    if (item.kind !== "command" && !("proposal" in item)) continue;
+    if (item.result || item.rejected) continue;
+    count += 1;
+  }
+  return count;
 }
 export function isKeyboardLocked(tab_id: string): boolean {
   return _keyboardLockedByTab[tab_id] === true;
@@ -1743,13 +1755,14 @@ async function attachListeners(info: AiSessionInfo, generation: number) {
     // Authorization belongs to command arrival, not component mount. The chat
     // list is unmounted while AuditPanel is visible; reading live settings when
     // it later remounts would let a subsequent enable retro-authorize this cmd.
-    commandApprovals.snapshotEligibility(
+    const autoAllowed = commandApprovals.snapshotEligibility(
       { tabId: tab, instanceId: info.instance_id },
       proposed.id,
       isAutoApprovalAllowed(_settings, proposed.kind),
     );
     _pendingByTab[tab] = proposed;
     pushChat(tab, { kind: "command", cmd: proposed, at: Date.now() });
+    if (!autoAllowed) notifyApproval(tab, truncateCommand(proposed.cmd));
     const targetId = proposed.target_session_id ?? _sessionByTab[tab]?.target_id;
     if (proposed.kind === "run_command" && targetId) {
       void (async () => {
@@ -1770,54 +1783,59 @@ async function attachListeners(info: AiSessionInfo, generation: number) {
 
   await addListener<WebToolProposal>(`ai:web_tool_proposed:${tab}`, (e) => {
     const proposal = stripEventScope(e.payload);
-    commandApprovals.snapshotEligibility(
+    const autoAllowed = commandApprovals.snapshotEligibility(
       { tabId: tab, instanceId: info.instance_id },
       proposal.id,
       isAutoApprovalAllowed(_settings, proposal.kind),
     );
     pushChat(tab, { kind: "web_tool", proposal, at: Date.now() });
+    if (!autoAllowed) notifyApproval(tab, proposal.target);
   });
 
   await addListener<DownloadProposal>(`ai:download_proposed:${tab}`, (e) => {
     const proposal = stripEventScope(e.payload);
-    commandApprovals.snapshotEligibility(
+    const autoAllowed = commandApprovals.snapshotEligibility(
       { tabId: tab, instanceId: info.instance_id },
       proposal.id,
       isAutoApprovalAllowed(_settings, "download_file"),
     );
     pushChat(tab, { kind: "download", proposal, at: Date.now() });
+    if (!autoAllowed) notifyApproval(tab, proposal.remote_path);
   });
 
   await addListener<AnalyzeProposal>(`ai:analyze_proposed:${tab}`, (e) => {
     const proposal = stripEventScope(e.payload);
-    commandApprovals.snapshotEligibility(
+    const autoAllowed = commandApprovals.snapshotEligibility(
       { tabId: tab, instanceId: info.instance_id },
       proposal.id,
       isAutoApprovalAllowed(_settings, "analyze_locally"),
     );
     pushChat(tab, { kind: "analyze", proposal, at: Date.now() });
+    if (!autoAllowed) notifyApproval(tab, proposal.local_path);
   });
 
   await addListener<PatchProposal>(`ai:patch_proposed:${tab}`, (e) => {
     const proposal = stripEventScope(e.payload);
     // Per-step auto-approval: patch_cp / patch_modify / patch_diff / patch_mv
     // each map to their own settings.auto_patch_<step> toggle.
-    commandApprovals.snapshotEligibility(
+    const autoAllowed = commandApprovals.snapshotEligibility(
       { tabId: tab, instanceId: info.instance_id },
       proposal.id,
       isAutoApprovalAllowed(_settings, `patch_${proposal.step}`),
     );
     pushChat(tab, { kind: "patch", proposal, at: Date.now() });
+    if (!autoAllowed) notifyApproval(tab, proposal.path);
   });
 
   await addListener<MatchProposal>(`ai:match_proposed:${tab}`, (e) => {
     const proposal = stripEventScope(e.payload);
-    commandApprovals.snapshotEligibility(
+    const autoAllowed = commandApprovals.snapshotEligibility(
       { tabId: tab, instanceId: info.instance_id },
       proposal.id,
       isAutoApprovalAllowed(_settings, "match_file"),
     );
     pushChat(tab, { kind: "match", proposal, at: Date.now() });
+    if (!autoAllowed) notifyApproval(tab, proposal.path);
   });
 
   // Capability probes use the same xterm checks as visible cards. The actor

@@ -573,6 +573,12 @@
             && app.isAiCapableTabType(tab.type)
         )
     );
+    // 每个 tab 上等待人工授权的卡片数（AI 工具卡 + MCP 会话请求）。
+    function tabApprovalBadge(tabId: string): string | null {
+        const count = ai.pendingApprovalCount(tabId) + mcp.requestsForTab(tabId).length;
+        return count > 0 ? String(count) : null;
+    }
+
     let xferBadge = $derived.by(() => {
         const n = transfers.activeCount();
         return n > 0 ? String(n) : null;
@@ -1491,6 +1497,7 @@
                         focused={isFocusedItem(item)}
                         dragOver={tab !== null && dropTabId === tab.id && dragTabId !== tab.id}
                         groupColor={tab ? tabGroupColor(tab) : null}
+                        badge={tab ? tabApprovalBadge(tab.id) : null}
                         showClose={tab !== null}
                         onActivate={(e) => activateNavItem(item, e)}
                         onContextMenu={tab ? (e) => openTabBarMenu(e, tab) : undefined}
@@ -1530,6 +1537,7 @@
             dropTabId={dropTabId}
             xferBadge={xferBadge}
             settingsRedDot={updates.hasUpdate() || syncStatus.anyVersionDifference()}
+            tabApprovalBadge={tabApprovalBadge}
             isActiveItem={isActiveItem}
             isFocusedItem={isFocusedItem}
             groupColorOf={tabGroupColor}

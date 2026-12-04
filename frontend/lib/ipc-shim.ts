@@ -255,6 +255,10 @@ export function installTauriShim(): void {
         "plugin:window|set_always_on_top": async () => {},
         "plugin:window|set_decorations": async () => {},
         "plugin:window|is_decorated": async () => true,
+        // Approval-attention path: no native window off-Tauri (IDE / browser).
+        "plugin:window|show": async () => {},
+        "plugin:window|unminimize": async () => {},
+        "plugin:window|set_focus": async () => {},
     };
 
     function invoke(cmd: string, args?: Record<string, unknown>): Promise<unknown> {

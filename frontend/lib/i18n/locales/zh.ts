@@ -1610,6 +1610,8 @@ const zh: Messages = {
   "error.agent_invalid_command": "命令参数无效。",
   "error.agent_frontend_unavailable": "终端窗口不可用。",
   "error.mcp_unavailable": "当前宿主不支持本地 MCP 服务。",
+  "attention.approval": "有新的操作需要你授权，窗口已切换到前台。",
+  "attention.approval_detail": "需要你授权：{detail}",
 };
 
 export default zh;

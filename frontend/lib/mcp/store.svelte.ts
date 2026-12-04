@@ -4,6 +4,7 @@ import * as app from "../stores/app.svelte.ts";
 import * as ai from "../ai/store.svelte.ts";
 import type { AiSessionInfo, AiTargetKind } from "../ai/types.ts";
 import { errMsg, t } from "../i18n/index.svelte.ts";
+import { notifyApproval } from "../attention.ts";
 
 export interface AgentSession {
   session_id: string;
@@ -50,6 +51,7 @@ function receive(request: SessionRequest) {
   app.setActiveWorkspace(target.workspaceId ?? target.id);
   app.setActivePane(target.id);
   app.openAiPanel(request.tab_id);
+  notifyApproval(request.tab_id, request.title);
 }
 
 async function subscribe(sessionId: string) {

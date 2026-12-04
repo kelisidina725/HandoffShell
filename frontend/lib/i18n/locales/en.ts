@@ -1607,6 +1607,8 @@ const en = {
   "error.agent_invalid_command": "The command parameters are invalid.",
   "error.agent_frontend_unavailable": "The terminal window is unavailable.",
   "error.mcp_unavailable": "This host does not support a local MCP service.",
+  "attention.approval": "An action needs your approval. Window brought to front.",
+  "attention.approval_detail": "Approval needed: {detail}",
 };
 
 export default en;
