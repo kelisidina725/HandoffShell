@@ -65,8 +65,8 @@ VIAddVersionKey "FileDescription" "RSSH 1.0.13 installer with fixed stdio MCP en
 VIAddVersionKey "FileVersion" "${APP_FILE_VERSION}"
 VIAddVersionKey "ProductVersion" "${APP_FILE_VERSION}"
 
-!define MUI_ICON "C:\Users\Admin\WorkBuddy\2026-12-04-10-10-40\rssh-src\icons\icon.ico"
-!define MUI_UNICON "C:\Users\Admin\WorkBuddy\2026-12-04-10-10-40\rssh-src\icons\icon.ico"
+!define MUI_ICON "..\icons\icon.ico"
+!define MUI_UNICON "..\icons\icon.ico"
 !define MUI_ABORTWARNING
 
 ; ---------------------------------------------------------------------------
